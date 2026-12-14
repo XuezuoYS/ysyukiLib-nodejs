@@ -2,6 +2,7 @@ name: CI
 
 # release 分支是本库唯一的发布通道，一次运行做四件事：
 #   1. 三系统矩阵跑既有验收命令（pnpm check / pnpm test），不改一行源码与脚本；
+#      另在 typecheck 作业里跑类型门禁：pnpm types:check + types/ 与 JSDoc 源码同步（漂移即红）；
 #   2. pnpm pack → 临时消费者装 tarball，验证「包边界 + exports + 宿主 #YukiLib/* 别名」；
 #   3. 版本门禁：package.json 的 version 严格大于最新 v* tag 时，自动打并推送新 tag；
 #   4. 装完 tag 的真实消费者校验（就是 README「安装」里给宿主的那几条命令）。
@@ -38,7 +39,7 @@ defaults:
 
 jobs:
   typecheck:
-    name: 静态类型检查（tsc checkJs）
+    name: 静态类型检查（tsc checkJs + 类型产物）
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -55,6 +56,20 @@ jobs:
       # lockfile 与 package.json 漂移在这里直接红：共用库不接受"本地能装、CI 装出别的版本"
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+
+      # 从 JSDoc 重建 types/，再用"宿主视角"的消费工程（ci/typecheck）按 exports 的 types 条件解析
+      - run: pnpm types:check
+
+      # types/ 是入库产物：改了 JSDoc 却忘了重新生成，这里必须红（否则发布出去的类型是旧的）
+      - name: 类型产物与源码同步（types/ 漂移即红）
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain -- types)" ]; then
+            echo "::error::types/ 与 JSDoc 源码不同步：本地运行 pnpm types:build 并提交产物后重推"
+            git status --porcelain -- types
+            git --no-pager diff --stat -- types || true
+            exit 1
+          fi
 
   test:
     name: 单元测试（${{ matrix.os }} / node ${{ matrix.node }}）
@@ -119,8 +134,14 @@ jobs:
           grep -qx 'package/package.json' yuki-smoke-tmp/contents.txt || {
             echo "::error::包内缺少 package.json"; exit 1; }
 
+          # 类型产物必须随包发布：宿主 TS 工程靠 exports 的 types 条件解析，缺了等于没有类型
+          grep -qx 'package/types/index.d.ts' yuki-smoke-tmp/contents.txt || {
+            echo "::error::包内缺少 types/index.d.ts，检查 package.json 的 files 字段"; exit 1; }
+          grep -qx 'package/types/httpServer/index.d.ts' yuki-smoke-tmp/contents.txt || {
+            echo "::error::包内缺少 types/httpServer/index.d.ts，检查 package.json 的 files 字段"; exit 1; }
+
           # 不该有的不能出现：测试、CI 夹具、宿主配置与运行期产物
-          forbidden='^package/(test|ci|node_modules|log|\.github|\.git)/|^package/(\.env|dev\.config\.json|AGENTS\.md|jsconfig\.json|pnpm-lock\.yaml)$'
+          forbidden='^package/(test|ci|node_modules|log|\.github|\.git)/|^package/(\.env|dev\.config\.json|AGENTS\.md|jsconfig\.json|tsconfig\.types\.json|pnpm-lock\.yaml)$'
           if grep -qE "$forbidden" yuki-smoke-tmp/contents.txt; then
             echo "::error::包里混进了不该发布的文件，见上方清单"
             grep -E "$forbidden" yuki-smoke-tmp/contents.txt

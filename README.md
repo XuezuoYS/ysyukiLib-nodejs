@@ -2,7 +2,7 @@
 
 跨项目通用的 Node.js 基础库：配置、日志、出站 HTTP 客户端、入站 HTTP 服务框架与 YAML 读写。
 
-零第三方运行时依赖（只用 Node 内置模块）· 纯 JavaScript + JSDoc（无构建链）· ESM ·
+零第三方运行时依赖（只用 Node 内置模块）· 纯 JavaScript + JSDoc（无运行时构建链，类型声明由 JSDoc 生成）· ESM ·
 目标是"在不同项目里的库体验一致"：同一套类、行为约定与命名风格。
 
 ## 特性
@@ -28,8 +28,9 @@ pnpm add git+https://github.com/XuezuoYS/ysyukiLib-nodejs.git#v0.1.0
 pnpm add github:XuezuoYS/ysyukiLib-nodejs#semver:^0.1.0
 ```
 
-本库零运行时依赖、纯 JS 无构建链，装 git 依赖不需要 `prepare` 编译；锁文件记下 tag 对应的
-具体 commit，重装复现同一份源码。
+本库零运行时依赖、纯 JS 无运行时构建链，装 git 依赖不需要 `prepare` 编译；锁文件记下 tag 对应的
+具体 commit，重装复现同一份源码。TypeScript 类型声明（`types/*.d.ts`）由 JSDoc 生成后**随仓库提交**，
+所以按 tag 装完即有类型，宿主不需要装 `@types/ysyuki-lib-on-nodejs`，也不需要为了类型去跑构建。
 
 同机联调用本地引用（改库立即生效，无需重装）：
 
@@ -119,6 +120,40 @@ Yaml.stringifyAll([{ a: 1 }, { b: 2 }]);
 选项表、四张隐式类型表、安全限额（别名 / 合并展开、嵌套深度）、错误定位与 round-trip 例外清单
 见 **[docs/yaml.md](./docs/yaml.md)**。
 
+## TypeScript
+
+类型声明随包发布（`types/`，与 `src/` 同构），与运行时实现同源，无额外配置即可使用：
+
+```ts
+import { Router } from 'ysyuki-lib-on-nodejs';
+import type { RouteOptions } from 'ysyuki-lib-on-nodejs/httpServer/router';
+
+const router = new Router({ basePath: '/api' });
+const options: RouteOptions = { name: 'users' };
+router.get('/users/{id:int}', () => 'ok', options);
+```
+
+宿主 `tsconfig.json` 建议（与包内 `exports` 的 `types` 条件一一对应）：
+
+```json
+{
+    "compilerOptions": {
+        "module": "nodenext",
+        "moduleResolution": "nodenext",
+        "strict": true,
+        "types": ["node"]
+    }
+}
+```
+
+| 约定 | 说明 |
+| --- | --- |
+| 解析范围 | `node16` / `nodenext` / `bundler`（都读 `exports` 的 `types` 条件）。老式 `moduleResolution: "node"`（node10）不认子路径导出；本库 ESM-only、CJS 运行期本就不支持，故不承诺 |
+| `@types/node` | 声明中出现 `Buffer`、`node:http` 等 Node 类型，宿主需装 `@types/node`（Node + TS 项目的常规配置） |
+| 自引用别名 | 宿主 `imports` 里的 `#YukiLibG/*` 映射与运行期走同一份 `exports`，TypeScript 同样能解析 |
+| 类型精度 | 类型来自 JSDoc 且与注释同步；少数刻意宽松的入口（如路由处理器形参）是 `any`，补 JSDoc 即可收紧，不动运行时 |
+| `@typedef` 位置 | `HttpServerOptions` / `MiddlewareFn` / `RouteMiddleware` / `RouteEntry` 等定义在子域明细模块，从明细子路径导入（如 `.../httpServer/server`）；barrel 只重导出运行时值 |
+
 ## 模块
 
 | 子路径 | 导出 |
@@ -193,18 +228,23 @@ src/httpServer/  入站 HTTP 服务端框架：server / context / httpReq / http
                  serverLogger / router / onion / middleware（含子域 barrel）
 src/yaml/        YAML 1.2 读取 / 写出：yaml（入口类）/ yamlError / reader / scanner /
                  parser / composer / schema / constructor / stringify / options（含子域 barrel）
+types/           JSDoc 生成的类型声明，与 src/ 同构；入库、随包发布，不要手改（pnpm types:build 重建）
 test/            与 src/ 同构镜像；每个模块的实现与测试同仓库同提交
-ci/ .github/     CI 夹具与工作流（不进包，files 只含 src）
+ci/ .github/     CI 夹具与工作流（不进包，files 只含 src 与 types）；ci/typecheck/ 是类型侧的宿主视角夹具
 ```
 
 ## 开发与发布
 
 ```bash
-pnpm check    # tsc 静态类型检查（jsconfig.json + JSDoc），exit 0
-pnpm test     # node:test 全量
+pnpm check        # tsc 静态类型检查（jsconfig.json + JSDoc），exit 0
+pnpm types:build  # 从 JSDoc 重建 types/（改了 JSDoc / 新增模块必跑，并把产物一起提交）
+pnpm types:check  # 重建 types/ + 用 ci/typecheck/ 的宿主视角夹具编译校验（strict + nodenext）
+pnpm test         # node:test 全量
 ```
 
-这两条就是 CI 门禁逐字执行的命令。测试脚本里 `test/*.test.js` 与 `test/**/*.test.js` 两个模式
+`pnpm check` 与 `pnpm types:check` 就是 CI typecheck 作业逐字执行的命令（后者顺带重建 `types/`），
+随后 CI 再用 `git status --porcelain -- types` 确认产物与源码同步——漂移即红，防止发布出去的类型是旧的。
+测试脚本里 `test/*.test.js` 与 `test/**/*.test.js` 两个模式
 **必须都保留**：bash 默认（`globstar off`）下 `**` 等同 `*`，只写后者会静默漏掉 `test/` 顶层的测试文件。
 
 **发新版**：改 `package.json` 的 `version` 并在 [CHANGELOG.md](./CHANGELOG.md) 补一条对应版本

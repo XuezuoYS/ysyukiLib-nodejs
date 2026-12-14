@@ -8,8 +8,13 @@
         "noEmit": true,
         "maxNodeModuleJsDepth": 0,
         "strict": false,
-        "types": ["node"]
+        "types": ["node"],
+        "paths": {
+            "#YukiLib/*": ["./src/*.js", "./src/*/index.js"],
+            "ysyuki-lib-on-nodejs": ["./src/index.js"],
+            "ysyuki-lib-on-nodejs/*": ["./src/*.js", "./src/*/index.js"]
+        }
     },
     "include": ["src/**/*", "test/**/*", "ci/**/*"],
-    "exclude": ["node_modules"]
+    "exclude": ["node_modules", "types", "ci/typecheck"]
 }

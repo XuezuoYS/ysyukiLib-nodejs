@@ -20,7 +20,10 @@
 - Node.js `>= 24`（LTS）
 - 模块体系：ESM（`"type": "module"`）
 - 包管理器：`pnpm`
-- 代码形式：纯 JavaScript（`.js`），不引入 TypeScript 构建链；`jsconfig.json` + JSDoc 做软类型检查
+- 代码形式：纯 JavaScript（`.js`），不引入 TypeScript 源码与运行时构建链；`jsconfig.json` + JSDoc 做软类型检查
+- 对外类型：由 JSDoc 经 `tsc -p tsconfig.types.json` 生成 `types/*.d.ts`（与 `src/` 同构，入库随包发布，
+  **不要手改**；改了 JSDoc 或新增模块必须 `pnpm types:build` 并把产物一起提交）。
+  `exports` 的每个入口带 `types` 条件，barrel 不重导出 `@typedef`（类型从子域明细子路径导入）
 - 单元测试：内置 `node:test`
 - 内部引用：库内一律相对路径（`./config.js`）；对外经 `exports` 子路径导出，
   并提供 `#YukiLib/*` 自引用别名，使宿主项目可沿用既有写法
@@ -87,8 +90,9 @@ export class AClass {
 ## 验收
 
 ```
-pnpm check    # tsc 静态类型检查，exit 0
-pnpm test     # node:test 全量
+pnpm check        # tsc 静态类型检查，exit 0
+pnpm types:check  # 重建 types/ 并用 ci/typecheck 宿主视角夹具校验类型产物，exit 0
+pnpm test         # node:test 全量
 ```
 
 每个功能模块 = 实现代码与对应测试同仓库同提交；测试必须**自包含**

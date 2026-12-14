@@ -1,5 +1,11 @@
 # 更新日志
 
+## [Unreleased]
+
+feat: 新增 TypeScript 类型声明支持：JSDoc 经 `tsc -p tsconfig.types.json` 生成 `types/*.d.ts`，入库并随包发布
+feat: `package.json` 的 `exports` 各入口补 `types` 条件与顶层 `types`，`files` 纳入 `types`（`./*` 与 `./yaml/*` 通配同步覆盖）
+feat: 新增 `pnpm types:build` / `pnpm types:check` 与 `ci/typecheck/` 宿主视角类型冒烟夹具；CI typecheck 作业增加「类型产物与源码同步」门禁
+
 ## [0.2.0] - 2026-09-13
 
 feat: Config 新增 choiceFormat 支持 yaml/json，默认读取 config.yaml
