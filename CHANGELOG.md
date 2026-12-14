@@ -1,6 +1,6 @@
 # 更新日志
 
-## [Unreleased]
+## [0.3.0] - 2026-12-14
 
 feat: 新增 TypeScript 类型声明支持：JSDoc 经 `tsc -p tsconfig.types.json` 生成 `types/*.d.ts`，入库并随包发布
 feat: `package.json` 的 `exports` 各入口补 `types` 条件与顶层 `types`，`files` 纳入 `types`（`./*` 与 `./yaml/*` 通配同步覆盖）
