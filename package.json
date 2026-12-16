@@ -63,8 +63,8 @@
     "test": "node --test \"test/*.test.js\" \"test/**/*.test.js\"",
     "check": "tsc -p jsconfig.json",
     "types:build": "node -e \"require('node:fs').rmSync('types', { recursive: true, force: true })\" && tsc -p tsconfig.types.json",
-    "types:check": "npm run types:build && tsc -p ci/typecheck/tsconfig.json",
-    "prepublishOnly": "npm run check && npm run types:check && npm run test"
+    "types:check": "pnpm run types:build && tsc -p ci/typecheck/tsconfig.json",
+    "prepublishOnly": "pnpm run check && pnpm run types:check && pnpm run test"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",
