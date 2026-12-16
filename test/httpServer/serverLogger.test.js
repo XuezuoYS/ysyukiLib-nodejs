@@ -20,9 +20,11 @@ const dir = mkdtempSync(join(tmpdir(), 'ysyuki-serverlogger-'));
 // dev 文件用默认格式（yaml）的名字：存在即开发环境，ServerLogger 默认记录 info
 writeFileSync(join(dir, 'dev.config.yaml'), '{}\n', 'utf8');
 Config.setRootDir(dir);
+await Config.devConfigRead();
 Logger.logDir = join(dir, 'logs');
 
-after(() => {
+after(async () => {
+    await Logger.flush();
     Logger.logDir = null;
     Config.setRootDir(null);
     rmSync(dir, { recursive: true, force: true });

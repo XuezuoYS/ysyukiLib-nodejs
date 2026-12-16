@@ -7,7 +7,7 @@ import { Yaml, YamlError } from '#YukiLib/yaml';
 
 const value = Yaml.parse('a: 1\nb: [x, y]\n');       // → { a: 1, b: ['x', 'y'] }
 Yaml.parseAll('--- 1\n--- 2\n');                     // → [1, 2]（多文档）
-Yaml.parseFile('config/app.yaml');                   // 相对路径基于宿主项目根
+await Yaml.parseFile('config/app.yaml');                   // 相对路径基于宿主项目根
 Yaml.stringify(value);                               // → 'a: 1\nb:\n  - x\n  - y\n'
 Yaml.stringifyAll([{ a: 1 }, { b: 2 }]);             // → '---\na: 1\n---\nb: 2\n'
 ```
@@ -28,8 +28,8 @@ Yaml.stringifyAll([{ a: 1 }, { b: 2 }]);             // → '---\na: 1\n---\nb: 
 | --- | --- | --- |
 | `Yaml.parse(text, options?)` | `any` | 单文档；空输入（空串 / 只有注释）→ `null`；多文档 → 抛 `YamlError`（提示改用 `parseAll`） |
 | `Yaml.parseAll(text, options?)` | `any[]` | 全部文档；空输入 → `[]`；空文档 → `null` 元素 |
-| `Yaml.parseFile(file, options?)` | `any` | 读文件并解析；绝对路径原样使用，相对路径经 `Config.resolveFromRoot()` 基于宿主根 |
-| `Yaml.parseFileAll(file, options?)` | `any[]` | 同上，多文档 |
+| `Yaml.parseFile(file, options?)` | `Promise<any>` | 异步读文件并解析；绝对路径原样使用，相对路径经 `Config.resolveFromRoot()` 基于宿主根 |
+| `Yaml.parseFileAll(file, options?)` | `Promise<any[]>` | 同上，多文档 |
 | `Yaml.stringify(value, options?)` | `string` | 恒以 `\n` 结尾 |
 | `Yaml.stringifyAll(values, options?)` | `string` | 每个文档以 `---` 开头（与 `parseAll` 对称） |
 
@@ -71,7 +71,7 @@ Yaml.stringifyAll([{ a: 1 }, { b: 2 }]);             // → '---\na: 1\n---\nb: 
 
 ```js
 try {
-    Yaml.parseFile('config/app.yaml');
+    await Yaml.parseFile('config/app.yaml');
 } catch (error) {
     error.name;    // 'YamlError'
     error.kind;    // 'stream' | 'scan' | 'parse' | 'compose' | 'construct' | 'stringify' | 'file'

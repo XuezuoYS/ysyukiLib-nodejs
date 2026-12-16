@@ -68,24 +68,24 @@ describe('Yaml 入口', () => {
     });
 
     describe('parseFile / parseFileAll', () => {
-        it('相对路径基于宿主项目根解析', () => {
+        it('相对路径基于宿主项目根解析', async () => {
             writeFileSync(join(hostRoot, 'app.yaml'), 'service: demo\nport: 8080\n', 'utf8');
-            assert.deepEqual(Yaml.parseFile('app.yaml'), { service: 'demo', port: 8080 });
+            assert.deepEqual(await Yaml.parseFile('app.yaml'), { service: 'demo', port: 8080 });
         });
 
-        it('绝对路径原样使用；UTF-8 BOM 文件可读', () => {
+        it('绝对路径原样使用；UTF-8 BOM 文件可读', async () => {
             const file = join(hostRoot, 'bom.yaml');
             writeFileSync(file, '\uFEFFa: 1\n', 'utf8');
-            assert.deepEqual(Yaml.parseFile(file), { a: 1 });
+            assert.deepEqual(await Yaml.parseFile(file), { a: 1 });
         });
 
-        it('多文档文件走 parseFileAll', () => {
+        it('多文档文件走 parseFileAll', async () => {
             writeFileSync(join(hostRoot, 'multi.yaml'), '--- 1\n--- 2\n', 'utf8');
-            assert.deepEqual(Yaml.parseFileAll('multi.yaml'), [1, 2]);
+            assert.deepEqual(await Yaml.parseFileAll('multi.yaml'), [1, 2]);
         });
 
-        it('文件不存在：kind=file，消息带路径与 errno，不带内容', () => {
-            assert.throws(
+        it('文件不存在：kind=file，消息带路径与 errno，不带内容', async () => {
+            await assert.rejects(
                 () => Yaml.parseFile('missing.yaml'),
                 (error) => error instanceof YamlError
                     && error.kind === 'file'
@@ -94,19 +94,19 @@ describe('Yaml 入口', () => {
             );
         });
 
-        it('UTF-16 文件被明确拒绝（不做静默乱码解析）', () => {
+        it('UTF-16 文件被明确拒绝（不做静默乱码解析）', async () => {
             const file = join(hostRoot, 'utf16.yaml');
             writeFileSync(file, Buffer.from('\uFEFFa: 1\n', 'utf16le'));
-            assert.throws(
+            await assert.rejects(
                 () => Yaml.parseFile(file),
                 (error) => error instanceof YamlError && error.kind === 'file' && error.message.includes('UTF-16'),
             );
         });
 
-        it('解析错误里带文件名与行列，且不含源文本', () => {
+        it('解析错误里带文件名与行列，且不含源文本', async () => {
             const file = join(hostRoot, 'broken.yaml');
             writeFileSync(file, 'a: 1\n\tb: 2\n', 'utf8');
-            assert.throws(
+            await assert.rejects(
                 () => Yaml.parseFile(file),
                 (error) => error instanceof YamlError
                     && error.kind === 'scan'
@@ -117,9 +117,9 @@ describe('Yaml 入口', () => {
             );
         });
 
-        it('路径参数必须是字符串', () => {
-            assert.throws(() => Yaml.parseFile(/** @type {any} */ (null)), TypeError);
-            assert.throws(() => Yaml.parseFile(''), TypeError);
+        it('路径参数必须是字符串', async () => {
+            await assert.rejects(() => Yaml.parseFile(/** @type {any} */ (null)), TypeError);
+            await assert.rejects(() => Yaml.parseFile(''), TypeError);
         });
     });
 

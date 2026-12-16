@@ -108,7 +108,7 @@ tags:
 `);
 
 // 文件版本：绝对路径原样使用，相对路径基于宿主项目根（与 .env / 配置文件同一规则）
-const appConfig = Yaml.parseFile('config/app.yaml');
+const appConfig = await Yaml.parseFile('config/app.yaml');
 
 // 写出：输出可被 parse 回等价值（Map/Set/Date/Buffer 用显式标签，环状结构用锚点/别名）
 Yaml.stringify({ service: 'demo', port: 8080 });
@@ -180,10 +180,21 @@ router.get('/users/{id:int}', () => 'ok', options);
 ```js
 import { Config } from '#YukiLib/config';
 
-Config.configFormat;                 // 'yaml'（默认）
-Config.getConfig('port');            // yaml → config.yaml；json → config.json
-Config.choiceFormat('json');         // 沿用旧 config.json 的宿主显式切回 json（立即生效）
+// Config.choiceFormat('json');  // 使用 config.json 时在初始化之前设置
+const loaded = await Config.init();
+const port = Config.getConfig('port');
 ```
+
+**迁移提示**　启动时先等待 `Config.init()`。主配置不可用时返回 `false`，
+不会因请求取值反复访问文件。并发初始化共享读取，`getConfig`、`getEnv`、`isDev`
+只查内存。初始化前只能读取已有环境变量，配置键和开发状态默认返回 `false`。
+修改根目录、格式或开发文件路径后重新初始化。同路径更新用 `await Config.reload()`，
+读取期间可访问原配置，失败后主配置不可用。已有的 `process.env` 键始终优先，包括先前加载的值。
+单独调用 `configRead()`、`envRead()`、`devConfigRead()` 也要等待 Promise。
+
+入口目录在 ESM 模块加载时异步探测，使用静态 import 或 await import()。
+`Yaml.parseFile()` 和 `Yaml.parseFileAll()` 返回 Promise，文件错误通过拒绝传递。
+字符串 YAML 解析、JSON 编解码和日志格式化仍消耗调用线程 CPU。
 
 三个全小写便捷包装与驼峰方法**完全等价**（转发调用，替换驼峰方法后包装同样跟着变）：
 `Config.getenv(key)` = `Config.getEnv(key)`、`Config.getcfg(key)` = `Config.getConfig(key)`、
@@ -217,8 +228,17 @@ Logger.info('一般信息');                          // 生产默认 warn 阈�
 等级为**阈值**语义（`warn` 记 warn+error，`info` 记全部，`error` 只记 error）。
 行格式 `ISO时间\tLEVEL\t消息\t附加字段JSON`；不可序列化的字段降级为 `[Circular]` /
 `[BigInt 10]` / `[Getter threw]` 等标记，两个写通道各自独立失败——Logger 常是 `catch` / `onError`
-的兜底路径，不能反过来炸宿主。dev 判定按路径缓存，同一路径上增删 dev 配置文件
-需显式 `Logger.resetDevCache()`（或重启）才生效。
+的兜底路径，不能反过来炸宿主。开发状态随配置快照更新。
+
+文件日志按入队顺序异步批量追加。手动清理用 `await Logger.cleanup()`。
+读取日志前用 `await Logger.flush()`，宿主退出前停止生产日志并 `await Logger.close()`。
+两者等待此前文件任务完成，允许后续继续写入，不保证物理刷盘或写入成功。
+`HttpServer.close()` 和信号关闭流程会等待文件队列。强制退出可能丢失待写日志。
+
+队列按 UTF-8 字节计，8 MiB 以上的新行丢弃，单批目标 64 KiB。
+通过 `Logger.stats` 查看在途字节 `pendingBytes`、累计丢弃行 `droppedLines` 和失败行 `failedLines`。
+持续批量生产时可分段等待 `flush()`。stdout 出现背压时跳过该通道；
+宿主标准输出可能同步阻塞，延迟敏感服务可设置 `Logger.stdout = false` 仅写异步文件。
 
 ## 仓库结构
 

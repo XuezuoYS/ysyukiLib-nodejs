@@ -13,7 +13,7 @@
  * 错误消息纪律见 yamlError.js：解析失败只报"第几行第几列 + 固定原因"，不报原文片段。
  */
 
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 
 import { Config } from '../config.js';
@@ -45,9 +45,9 @@ function errorLabel(err) {
  * 读取 YAML 文件
  *
  * @param {string} file 文件路径（绝对路径原样使用，相对路径基于宿主项目根）
- * @returns {{text: string, file: string}} 文本与绝对路径
+ * @returns {Promise<{text: string, file: string}>} 文本与绝对路径
  */
-function readYamlFile(file) {
+async function readYamlFile(file) {
     if (typeof file !== 'string' || file === '') {
         throw new TypeError('YAML 文件路径必须是非空字符串');
     }
@@ -57,7 +57,7 @@ function readYamlFile(file) {
     /** @type {Buffer} */
     let buffer;
     try {
-        buffer = readFileSync(absolute);
+        buffer = await readFile(absolute);
     } catch (err) {
         throw new YamlError('file', `无法读取文件（${errorLabel(err)}）`, { file: absolute });
     }
@@ -138,10 +138,10 @@ export class Yaml {
      * @default options = {}
      * @param {string} file 文件路径（相对路径基于宿主项目根）
      * @param {Record<string, any>} [options] 解析选项
-     * @returns {any} 解析结果
+     * @returns {Promise<any>} 解析结果
      */
-    static parseFile(file, options = {}) {
-        const { text, file: absolute } = readYamlFile(file);
+    static async parseFile(file, options = {}) {
+        const { text, file: absolute } = await readYamlFile(file);
         return Yaml.parse(text, { ...options, filename: absolute });
     }
 
@@ -151,10 +151,10 @@ export class Yaml {
      * @default options = {}
      * @param {string} file 文件路径（相对路径基于宿主项目根）
      * @param {Record<string, any>} [options] 解析选项
-     * @returns {Array<any>} 文档结果数组
+     * @returns {Promise<Array<any>>} 文档结果数组
      */
-    static parseFileAll(file, options = {}) {
-        const { text, file: absolute } = readYamlFile(file);
+    static async parseFileAll(file, options = {}) {
+        const { text, file: absolute } = await readYamlFile(file);
         return Yaml.parseAll(text, { ...options, filename: absolute });
     }
 

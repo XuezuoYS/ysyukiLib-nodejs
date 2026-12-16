@@ -16,13 +16,13 @@ export type ConfigParseResult = {
  * 配置读取入口（全静态方法，无实例）
  *
  * 契约摘要：取值失败一律返回 false 且不抛错；`.env` 与当前格式的配置文件
- * （默认 `config.yaml` / `dev.config.yaml`）首次调用时懒加载并在进程内缓存；
+ * （默认 `config.yaml` / `dev.config.yaml`）经 await Config.init() 加载并在进程内缓存；
  * 应用内相对路径一律基于宿主项目根解析。
  *
  * 完整约定（格式选择、宿主根解析优先级、dev 取值优先级、`.env` BOM 与编码限制、告警脱敏纪律）
  * 见本文件顶部 `@fileoverview` 与 README。
  *
- * 常用入口：getEnv / getConfig / isDev / getRootDir / setRootDir / resolveFromRoot /
+ * 常用入口：init / reload / getEnv / getConfig / isDev / getRootDir / setRootDir / resolveFromRoot /
  * choiceFormat / configFormat；全小写便利写法 getenv / getcfg / isdev
  */
 export declare class Config {
@@ -128,60 +128,26 @@ export declare class Config {
      * @param {string|null} file 开发环境配置文件路径
      */
     static set devConfigFile(file: string | null);
-    /**
-     * 读取 .env 文件至 process.env（已存在的键不覆盖，即系统环境优先）
-     *
-     * 带 UTF-8 BOM 的文件（Windows 记事本、PowerShell 5.1 `Set-Content -Encoding UTF8`）
-     * 会被原生解析器把 BOM 并入首个键名，故加载后修正，见 {@link repairBomEnvKeys}。
-     *
-     * 两处原生解析器限制本库无法修正（BOM 只影响第一行，其余行一律正常）：
-     * - 首行写作 `export KEY=...` 或键名前带缩进：整行不被原生解析器匹配，值从未进入
-     *   `process.env`，无从改名恢复 → 改为经 `Logger.warn` 记录一次（见 {@link Config.#warnBomFirstLineLost}）；
-     * - UTF-16 编码的 `.env`：Node 按 UTF-8 读，失效形态是全键取不到而非只丢首键，
-     *   本库不识别也不告警（Node 原生 `--env-file` 同样不支持）。
-     * 生产环境请由系统/服务环境提供，或把 `.env` 存为"UTF-8（无 BOM）"。
-     *
-     * @returns {boolean} 恒返回 true（文件缺失时按已确认决策忽略，环境变量仍可由系统环境提供）
-     */
-    static envRead(): boolean;
-    /**
-     * 读取主配置文件的内容并转换为对象
-     *
-     * 文件按当前格式解析（yaml → `config.yaml`，json → `config.json`）。
-     * 文件缺失、解析失败，或解析结果不是对象（内容整体是 `null` / 数字 / 字符串等）时
-     * 返回 false（调用方静默回退），但会经 Logger.warn 记录一次
-     * 警告：`getConfig` 此时一律返回 false，配置实际未生效，静默失败最难排查。
-     * 警告按宿主根 / 格式去重（setRootDir / choiceFormat 重置），重复取值不会刷屏。
-     *
-     * 记录范围严格限定为"路径 + 脱敏原因"：原因只到错误类别（errno 码、`SyntaxError`、
-     * YAML 错误类别与行列、顶层值类型）为止，**绝不使用异常的 `message`**——`JSON.parse`
-     * 的 SyntaxError 消息会内嵌文件原文片段（见 {@link parseJsonFailureReason}），
-     * 等于把配置里的口令抄进 stdout 与日志文件。需要精确上下文时，请在受控终端里
-     * 自行复现一次解析，而不是让库把文件内容写进共享日志。
-     *
-     * @returns {boolean} 读取成功返回 true，失败返回 false
-     */
-    static configRead(): boolean;
+    /** 初始化环境和配置，返回主配置是否可用。 */
+    static init(): Promise<boolean>;
+    /** 重新读取文件，发布前保留原配置。已存在的环境变量优先。 */
+    static reload(): Promise<boolean>;
+    /** 异步加载 .env，系统环境优先。 */
+    static envRead(): Promise<boolean>;
+    /** 异步读取主配置和开发配置，失败结果缓存至 reload。 */
+    static configRead(): Promise<boolean>;
     /**
      * 是否开发环境：宿主项目根存在**当前格式对应**的开发配置文件
      *
-     * 实时检查文件存在性（不缓存），允许开发期增删该文件即时切换；
+     * 读取最近加载时的文件状态；
      * yaml 模式查 `dev.config.yaml`，json 模式查 `dev.config.json`（见 choiceFormat）。
      * 显式给 `Config.devConfigFile` 赋值时以该路径为准（测试夹具用）。
      *
      * @returns {boolean} 存在返回 true，否则 false
      */
     static isDev(): boolean;
-    /**
-     * 读取开发配置文件的内容并转换为对象
-     *
-     * 按当前格式解析（yaml → YAML 1.2 解析器，json → `JSON.parse`）。
-     * 文件缺失、解析失败或内容不是对象时返回 false（调用方静默回退普通取值）；
-     * 与 configRead 不同，此处不告警（开发配置本就是可选覆盖）。
-     *
-     * @returns {boolean} 读取成功返回 true，文件缺失、解析失败或内容不是对象返回 false（调用方静默回退普通取值）
-     */
-    static devConfigRead(): boolean;
+    /** 单独加载开发配置，完整初始化后复用快照。 */
+    static devConfigRead(): Promise<boolean>;
     /**
      * 获取环境变量
      *

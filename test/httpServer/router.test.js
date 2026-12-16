@@ -15,7 +15,8 @@ import { captureStdout } from '../loggerFixture.js';
 const logDir = mkdtempSync(join(tmpdir(), 'ysyuki-router-log-'));
 Logger.logDir = logDir;
 
-after(() => {
+after(async () => {
+    await Logger.flush();
     Logger.logDir = null;
     rmSync(logDir, { recursive: true, force: true });
 });

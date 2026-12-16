@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { appendFile, mkdir, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { Config } from './config.js';
@@ -75,7 +75,7 @@ let lastDate = '';
 let lastDir = '';
 
 /**
- * 默认等级缓存（写日志热路径上避免每次同步 stat 开发配置文件）
+ * 默认等级缓存（写日志热路径上复用配置快照对应的等级）
  *
  * path 为缓存的开发配置路径，null 表示尚未求值。
  * @type {{path: string|null, level: 'info'|'warn'}}
@@ -288,11 +288,11 @@ function encodeSafe(value, path, depth) {
  *
  * @param {string} dir 日志目录
  */
-function cleanupDatedFiles(dir) {
+async function cleanupDatedFiles(dir) {
     /** @type {string[]} */
     let names;
     try {
-        names = readdirSync(dir);
+        names = await readdir(dir);
     } catch {
         return;
     }
@@ -304,7 +304,7 @@ function cleanupDatedFiles(dir) {
     while (dated.length > KEEP_DAYS) {
         const name = /** @type {string} */ (dated.shift());
         try {
-            rmSync(join(dir, name), { force: true });
+            await rm(join(dir, name), { force: true });
         } catch {
             // 单个旧文件删不掉（Windows 上常见 EBUSY：被编辑器或采集器占用）：
             // 跳过它继续清理更靠后的文件，不让清理失败连累本次写入
@@ -316,17 +316,9 @@ function cleanupDatedFiles(dir) {
  * 确保日志目录存在（缺失时递归创建）
  *
  * @param {string} dir 日志目录
- * @returns {boolean} 目录已存在或创建成功返回 true；创建失败（父路径是文件、无权限等）返回 false
  */
-function ensureLogDir(dir) {
-    try {
-        if (!existsSync(dir)) {
-            mkdirSync(dir, { recursive: true });
-        }
-        return true;
-    } catch {
-        return false;
-    }
+async function ensureLogDir(dir) {
+    await mkdir(dir, { recursive: true });
 }
 
 /**
@@ -353,46 +345,74 @@ function isMissingDirError(err) {
  *
  * @param {string} line 含行尾换行的完整日志行
  * @param {string} date 本地日期
+ * @param {string} dir 入队时的目录
  */
-function writeToFile(line, date) {
-    const dir = Logger.logDir;
+async function writeToFile(line, date, dir) {
     const file = join(dir, LOG_PREFIX + date + '.log');
     const isRoll = date !== lastDate || dir !== lastDir;
 
     if (isRoll) {
-        ensureLogDir(dir);
+        await ensureLogDir(dir);
     }
     try {
-        appendFileSync(file, line, 'utf8');
+        await appendFile(file, line, 'utf8');
     } catch (err) {
         if (!isMissingDirError(err)) {
             throw err;
         }
-        ensureLogDir(dir);
-        appendFileSync(file, line, 'utf8');
+        await ensureLogDir(dir);
+        await appendFile(file, line, 'utf8');
     }
 
     if (isRoll) {
-        cleanupDatedFiles(dir);
+        await cleanupDatedFiles(dir);
         lastDate = date;
         lastDir = dir;
     }
 }
 
+// 限制在途 UTF-8 字节数和单批大小。每批捕获日期与目录，跨批串行追加。
+const MAX_PENDING_BYTES = 8 * 1024 * 1024;
+const MAX_BATCH_BYTES = 64 * 1024;
+let pendingBytes = 0;
+let droppedLines = 0;
+let failedLines = 0;
+let tail = Promise.resolve();
+/** @type {{dir:string, date:string, lines:string[], bytes:number}|null} */
+let batch = null;
+
 /**
- * 文件通道入口：吞掉一切文件层错误（stdout 通道已输出，落盘失败不影响请求路径）
+ * 将日志加入文件队列，队列满时丢弃新行并计数。
  *
- * 滚动、建目录、追加与清理的实际步骤见 {@link writeToFile}。
- *
- * @param {string} line 含行尾换行的完整日志行
+ * @param {string} line 日志行
  * @param {string} date 本地日期
  */
 function fileWrite(line, date) {
-    try {
-        writeToFile(line, date);
-    } catch {
-        // 落盘失败静默
+    const dir = Logger.logDir;
+    const size = Buffer.byteLength(line);
+    if (pendingBytes + size > MAX_PENDING_BYTES) {
+        droppedLines++;
+        return;
     }
+    pendingBytes += size;
+    if (!batch || batch.dir !== dir || batch.date !== date || batch.bytes + size > MAX_BATCH_BYTES) {
+        const current = { dir, date, lines: [], bytes: 0 };
+        batch = current;
+        tail = tail.then(async () => {
+            if (batch === current) {
+                batch = null;
+            }
+            try {
+                await writeToFile(current.lines.join(''), date, dir);
+            } catch {
+                failedLines += current.lines.length;
+            } finally {
+                pendingBytes -= current.bytes;
+            }
+        });
+    }
+    batch.lines.push(line);
+    batch.bytes += size;
 }
 
 /**
@@ -511,11 +531,17 @@ function writeLine(threshold, level, message, fields = {}) {
     }
 
     try {
-        process.stdout.write(line);
+        if (Logger.stdout && !process.stdout.writableNeedDrain && !process.stdout.destroyed) {
+            process.stdout.write(line);
+        }
     } catch {
         // stdout 不可写（管道断开、流已关闭）：仍尝试文件通道
     }
-    fileWrite(line, date);
+    try {
+        fileWrite(line, date);
+    } catch {
+        failedLines++;
+    }
 }
 
 /**
@@ -641,15 +667,7 @@ export class Logger {
      * 开发配置文件由 `Config.devConfigFile` 给出：默认是宿主根下 `dev.config.yaml`（yaml 格式）
      * 或 `dev.config.json`（json 格式），见 `Config.choiceFormat()`。
      *
-     * 结果按**开发配置路径**缓存：写日志是热路径，而 `Config.isDev()` 每次都要
-     * `existsSync` 同步 stat（实测 9µs/次，占每条被丢弃日志 100% 的开销，且阻塞事件循环）。
-     * 缓存随 `Config.devConfigFile` 路径变化自动失效；`Config.setRootDir()`、`Config.choiceFormat()`
-     * 与显式改 `Config.devConfigFile` 会主动调用 `Logger.resetDevCache()`，因此切换宿主根 /
-     * 切换配置格式 / 换开发配置路径后立即重新评估。
-     *
-     * 取舍：进程运行期在**同一路径**上增删该 dev 文件不再即时生效，
-     * 需重启进程、重新 `setRootDir()` / `choiceFormat()`，或显式调用 `Logger.resetDevCache()`
-     * （生产环境该文件恒不存在，无影响）。
+     * 配置加载后自动更新；同路径增删文件需 await Config.reload()。
      *
      * @returns {'info'|'warn'} 默认等级
      */
@@ -665,7 +683,7 @@ export class Logger {
     /**
      * 失效默认等级缓存（宿主根 / 配置格式 / 开发配置路径变更后调用）
      *
-     * 下一次读取 `Logger.defaultLevel` 时重新检查开发配置文件是否存在。
+     * 下一次从 Config 的内存快照重新计算等级。
      *
      * @returns {void}
      */
@@ -692,7 +710,29 @@ export class Logger {
      * 目录缺失或不可读时静默返回（公开方法，不应因环境状态抛错）。
      */
     static cleanup() {
-        cleanupDatedFiles(Logger.logDir);
+        const dir = Logger.logDir;
+        batch = null;
+        tail = tail.then(() => cleanupDatedFiles(dir));
+        return tail;
+    }
+
+    /** 是否写入宿主标准输出；重定向到同步设备时可关闭。 */
+    static stdout = true;
+
+    /** 等待此前的文件写入与清理完成。 */
+    static flush() {
+        batch = null;
+        return tail;
+    }
+
+    /** 排空文件队列。每批追加自动关闭文件，之后可以再次写入。 */
+    static close() {
+        return Logger.flush();
+    }
+
+    /** 文件队列在途字节数、溢出丢弃行数和写入失败行数（进程累计）。 */
+    static get stats() {
+        return { pendingBytes, droppedLines, failedLines };
     }
 
     /**

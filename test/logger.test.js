@@ -19,9 +19,11 @@ const devFixture = join(dir, 'dev.config.yaml');
 writeFileSync(devFixture, '{}\n', 'utf8');
 Config.setRootDir(dir);
 Config.devConfigFile = devFixture;
+await Config.devConfigRead();
 Logger.logDir = join(dir, 'logs');
 
-after(() => {
+after(async () => {
+    await Logger.flush();
     Logger.logDir = null;
     Config.setRootDir(null);
     rmSync(dir, { recursive: true, force: true });
@@ -70,11 +72,11 @@ describe('Logger', () => {
         assert.equal(entries[0].message, 'a b c d');
     });
 
-    it('cleanup：日志目录不存在时静默返回（公开方法可安全手动调用）', () => {
+    it('cleanup：日志目录不存在时静默返回（公开方法可安全手动调用）', async () => {
         const current = Logger.logDir;
         Logger.logDir = join(dir, 'no-such-logdir');
         try {
-            assert.doesNotThrow(() => Logger.cleanup());
+            await Logger.cleanup();
         } finally {
             Logger.logDir = current;
         }
@@ -142,9 +144,11 @@ describe('Logger：等级阈值与配置隔离', () => {
         }, /未知的日志等级/);
     });
 
-    it('默认等级跟随 isDev()：失效缓存后同一实例立即切换', () => {
+    it('默认等级跟随 isDev()：失效缓存后同一实例立即切换', async () => {
         const log = Logger.create();
         rmSync(devFixture, { force: true });
+        Config.devConfigFile = devFixture;
+        await Config.devConfigRead();
         Logger.resetDevCache(); // 同一路径上增删文件不会自动失效，须显式重置（见 Logger.defaultLevel 注释）
         try {
             const entries = captureStdout(() => {
@@ -154,6 +158,8 @@ describe('Logger：等级阈值与配置隔离', () => {
             assert.deepEqual(entries.map((e) => e.message), ['生产保留']);
         } finally {
             writeFileSync(devFixture, '{}\n', 'utf8');
+            Config.devConfigFile = devFixture;
+            await Config.devConfigRead();
         }
 
         Logger.resetDevCache();
@@ -184,7 +190,7 @@ describe('Logger：等级阈值与配置隔离', () => {
         }
     });
 
-    it('setRootDir 与 devConfigFile 变更会主动失效缓存', () => {
+    it('setRootDir 与 devConfigFile 变更会主动失效缓存', async () => {
         const realIsDev = Config.isDev;
         let calls = 0;
         Config.isDev = () => {
@@ -207,10 +213,11 @@ describe('Logger：等级阈值与配置隔离', () => {
             Config.isDev = realIsDev;
             Config.setRootDir(dir);
             Config.devConfigFile = devFixture;
+            await Config.devConfigRead();
         }
     });
 
-    it('子 logger 与根 Logger 共用文件通道，日期仅由 Logger.now 决定', () => {
+    it('子 logger 与根 Logger 共用文件通道，日期仅由 Logger.now 决定', async () => {
         const previousDir = Logger.logDir;
         const realNow = Logger.now;
         Logger.logDir = join(dir, 'shared');
@@ -224,6 +231,7 @@ describe('Logger：等级阈值与配置隔离', () => {
             Logger.now = realNow;
         }
 
+        await Logger.flush();
         const text = readFileSync(join(Logger.logDir, 'app-2026-04-01.log'), 'utf8');
         const lines = text.trim().split('\n').map(parseLogLine);
         assert.deepEqual(lines.map((e) => e.message), ['根写入', '子写入']);
@@ -241,19 +249,20 @@ describe('Logger 文件落盘与滚动', () => {
      * @param {string} dateIso 虚拟日期（如 '2026-03-05T10:00:00'）
      * @param {() => void} fn 执行体
      */
-    function atDate(dateIso, fn) {
+    async function atDate(dateIso, fn) {
         Logger.now = () => new Date(dateIso);
         try {
             captureStdout(fn);
+            await Logger.flush();
         } finally {
             Logger.now = realNow;
         }
     }
 
-    it('目录缺失自动创建；文件命名 app-YYYY-MM-DD.log；逐行 JSON', () => {
+    it('目录缺失自动创建；文件命名 app-YYYY-MM-DD.log；逐行 JSON', async () => {
         Logger.logDir = join(dir, 'freshlogs');
         assert.ok(!existsSync(Logger.logDir));
-        atDate('2026-03-05T10:00:00', () => {
+        await atDate('2026-03-05T10:00:00', () => {
             Logger.info('第一条');
             Logger.warn('第二条');
         });
@@ -264,14 +273,16 @@ describe('Logger 文件落盘与滚动', () => {
         assert.deepEqual(lines.map((e) => e.level), ['INFO', 'WARN']);
     });
 
-    it('非开发环境仅 warn/error（stdout 与文件同门控）', () => {
+    it('非开发环境仅 warn/error（stdout 与文件同门控）', async () => {
         Logger.logDir = join(dir, 'gate');
         rmSync(devFixture, { force: true }); // isDev() → false
+        Config.devConfigFile = devFixture;
+        await Config.devConfigRead();
         Logger.resetDevCache();
         try {
             /** @type {Record<string, any>[]} */
             let entries = [];
-            atDate('2026-03-06T10:00:00', () => {
+            await atDate('2026-03-06T10:00:00', () => {
                 entries = captureStdout(() => {
                     Logger.info('应被丢弃');
                     Logger.warn('警告留存');
@@ -285,24 +296,26 @@ describe('Logger 文件落盘与滚动', () => {
             assert.ok(fileText.includes('错误留存'));
         } finally {
             writeFileSync(devFixture, '{}', 'utf8'); // 恢复 dev 在场
+            Config.devConfigFile = devFixture;
+            await Config.devConfigRead();
         }
     });
 
-    it('跨日滚动触发清理：日期文件仅保留最近 3 个', () => {
+    it('跨日滚动触发清理：日期文件仅保留最近 3 个', async () => {
         Logger.logDir = join(dir, 'logs2');
-        atDate('2026-03-10T10:00:00', () => Logger.warn('D10'));
+        await atDate('2026-03-10T10:00:00', () => Logger.warn('D10'));
         writeFileSync(join(Logger.logDir, 'app-2026-03-04.log'), '', 'utf8');
         writeFileSync(join(Logger.logDir, 'app-2026-03-05.log'), '', 'utf8');
-        atDate('2026-03-11T10:00:00', () => Logger.warn('D11'));
+        await atDate('2026-03-11T10:00:00', () => Logger.warn('D11'));
         const remain = readdirSync(Logger.logDir).filter((n) => n.startsWith('app-')).sort();
         assert.deepEqual(remain, ['app-2026-03-05.log', 'app-2026-03-10.log', 'app-2026-03-11.log']);
     });
 
-    it('落盘失败静默：不抛错且 stdout 通道正常', () => {
+    it('落盘失败静默：不抛错且 stdout 通道正常', async () => {
         const blocker = join(dir, 'blocker');
         writeFileSync(blocker, 'x', 'utf8');
         Logger.logDir = join(blocker, 'sub'); // 父路径是文件 → 建目录/追加必失败
-        atDate('2026-03-12T10:00:00', () => {
+        await atDate('2026-03-12T10:00:00', () => {
             const entries = captureStdout(() => Logger.error('磁盘不可用'));
             assert.equal(entries.length, 1);
         });
@@ -325,13 +338,14 @@ describe('Logger 健壮性：字段序列化不抛错，日志必落', () => {
      * @param {string} name 本用例专用日志目录名
      * @param {string} message 日志消息
      * @param {Record<string, any>} fields 附加字段
-     * @returns {{stdout: Record<string, any>, file: Record<string, any>}} 两通道解析出的字段
+     * @returns {Promise<{stdout: Record<string, any>, file: Record<string, any>}>} 两通道解析出的字段
      */
-    function writeAndRead(name, message, fields) {
+    async function writeAndRead(name, message, fields) {
         Logger.logDir = join(dir, name);
         const entries = captureStdout(() => Logger.error(message, fields));
         assert.equal(entries.length, 1, '异常字段不得让日志整条消失（stdout 通道）');
         const file = join(Logger.logDir, `app-${today}.log`);
+        await Logger.flush();
         assert.ok(existsSync(file), '异常字段不得让文件通道丢日志');
         const lines = readFileSync(file, 'utf8').trim().split('\n').map(parseLogLine);
         const last = lines[lines.length - 1];
@@ -340,43 +354,43 @@ describe('Logger 健壮性：字段序列化不抛错，日志必落', () => {
         return { stdout: entries[0].fields, file: last.fields };
     }
 
-    it('循环引用字段：不抛错，降级为 [Circular] 标记且两通道都落盘', () => {
+    it('循环引用字段：不抛错，降级为 [Circular] 标记且两通道都落盘', async () => {
         const peer = { name: 'p1' };
         peer.self = peer;
-        const { stdout } = writeAndRead('robust-circular', '链路异常', { peer });
+        const { stdout } = await writeAndRead('robust-circular', '链路异常', { peer });
         assert.equal(stdout.peer.name, 'p1');
         assert.equal(stdout.peer.self, '[Circular]');
     });
 
-    it('BigInt 字段：不抛错，降级为 [BigInt 10] 标记', () => {
-        const { stdout, file } = writeAndRead('robust-bigint', '大整数', { n: 10n });
+    it('BigInt 字段：不抛错，降级为 [BigInt 10] 标记', async () => {
+        const { stdout, file } = await writeAndRead('robust-bigint', '大整数', { n: 10n });
         assert.equal(stdout.n, '[BigInt 10]');
         assert.deepEqual(file, stdout);
     });
 
-    it('抛错的 getter 字段：不抛错，该键降级为 [Getter threw]', () => {
+    it('抛错的 getter 字段：不抛错，该键降级为 [Getter threw]', async () => {
         const fields = {
             ok: 1,
             get bad() {
                 throw new Error('属性读取爆炸');
             },
         };
-        const { stdout } = writeAndRead('robust-getter', '取值失败', fields);
+        const { stdout } = await writeAndRead('robust-getter', '取值失败', fields);
         assert.equal(stdout.ok, 1);
         assert.equal(stdout.bad, '[Getter threw]');
     });
 
-    it('toJSON 抛错：不抛错，降级为 [ToJSON threw]', () => {
+    it('toJSON 抛错：不抛错，降级为 [ToJSON threw]', async () => {
         const bad = {
             toJSON() {
                 throw new Error('toJSON 爆炸');
             },
         };
-        const { stdout } = writeAndRead('robust-tojson', '自定义序列化失败', { bad });
+        const { stdout } = await writeAndRead('robust-tojson', '自定义序列化失败', { bad });
         assert.equal(stdout.bad, '[ToJSON threw]');
     });
 
-    it('安全编码沿祖先链判环：同层重复引用不被误伤，超深嵌套截断', () => {
+    it('安全编码沿祖先链判环：同层重复引用不被误伤，超深嵌套截断', async () => {
         const shared = { id: 7 };
         /** @type {Record<string, any>} */
         const deep = { level: 0 };
@@ -386,7 +400,7 @@ describe('Logger 健壮性：字段序列化不抛错，日志必落', () => {
             cursor = cursor.child;
         }
         // 含 BigInt → 原生序列化抛错 → 走安全编码器（循环/深度判定的真实入口）
-        const { stdout } = writeAndRead('robust-dag', '复杂结构', { a: shared, b: shared, bad: { n: 1n }, deep });
+        const { stdout } = await writeAndRead('robust-dag', '复杂结构', { a: shared, b: shared, bad: { n: 1n }, deep });
         assert.deepEqual(stdout.a, { id: 7 }, '兄弟引用同一对象不是循环');
         assert.deepEqual(stdout.b, { id: 7 });
         assert.equal(stdout.bad.n, '[BigInt 1]');
@@ -468,18 +482,19 @@ describe('Logger 文件通道：滚动状态含目录（当日换目录不丢日
         assert.deepEqual(lines.map((e) => e?.message), messages);
     }
 
-    it('同一天内重设 Logger.logDir：新目录首写即被创建', () => {
+    it('同一天内重设 Logger.logDir：新目录首写即被创建', async () => {
         const a = join(dir, 'switch-a');
         const b = join(dir, 'switch-b');
         Logger.logDir = a;
         captureStdout(() => Logger.warn('A 首条'));
         Logger.logDir = b; // 日期未变：旧实现因此永不创建 b，日志静默丢到次日
         captureStdout(() => Logger.warn('B 首条'));
+        await Logger.flush();
         assertTodayFile(a, ['A 首条']);
         assertTodayFile(b, ['B 首条']);
     });
 
-    it('Config.setRootDir() 换宿主根（未显式指定 logDir）：新根下 log/ 首写即创建', () => {
+    it('Config.setRootDir() 换宿主根（未显式指定 logDir）：新根下 log/ 首写即创建', async () => {
         const explicit = Logger.logDir;
         const rootC = join(dir, 'root-c');
         mkdirSync(rootC, { recursive: true });
@@ -487,24 +502,28 @@ describe('Logger 文件通道：滚动状态含目录（当日换目录不丢日
         Config.setRootDir(rootC);
         try {
             captureStdout(() => Logger.error('换根后首条'));
+            await Logger.flush();
             assertTodayFile(join(rootC, 'log'), ['换根后首条']);
         } finally {
             Config.setRootDir(dir);
             Config.devConfigFile = devFixture;
+            await Config.devConfigRead();
             Logger.logDir = explicit;
         }
     });
 
-    it('日志目录运行期被外部删除：下一次写入补建目录，不再静默丢到次日', () => {
+    it('日志目录运行期被外部删除：下一次写入补建目录，不再静默丢到次日', async () => {
         const d = join(dir, 'removed-mid-day');
         Logger.logDir = d;
         captureStdout(() => Logger.warn('删除前'));
+        await Logger.flush();
         rmSync(d, { recursive: true, force: true });
         captureStdout(() => Logger.warn('删除后'));
+        await Logger.flush();
         assertTodayFile(d, ['删除后']);
     });
 
-    it('换目录后清理按目标目录进行，旧目录文件不受影响', () => {
+    it('换目录后清理按目标目录进行，旧目录文件不受影响', async () => {
         const old = join(dir, 'cleanup-old');
         const fresh = join(dir, 'cleanup-fresh');
         mkdirSync(old, { recursive: true });
@@ -514,9 +533,11 @@ describe('Logger 文件通道：滚动状态含目录（当日换目录不丢日
         Logger.logDir = old;
         captureStdout(() => Logger.warn('旧目录首条'));
         // src/logger.js 的 KEEP_DAYS = 3：当日文件计入保留数
+        await Logger.flush();
         assert.equal(readdirSync(old).filter((n) => n.startsWith('app-')).length, 3);
         Logger.logDir = fresh;
         captureStdout(() => Logger.warn('新目录首条'));
+        await Logger.flush();
         assertTodayFile(fresh, ['新目录首条']);
         assert.ok(existsSync(join(old, `app-${today}.log`)), '切走后旧目录当日文件不应被动');
     });

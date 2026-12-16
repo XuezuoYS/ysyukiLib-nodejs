@@ -1,6 +1,6 @@
 import http from 'node:http';
 import https from 'node:https';
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 
 import { Config } from './config.js';
 
@@ -101,20 +101,8 @@ function normalizeProtocol(item) {
     return bare.endsWith(':') ? bare : `${bare}:`;
 }
 
-/**
- * 自定义 CA 证书内容（懒加载缓存；null 表示尚未加载或文件缺失）
- * @type {string|null}
- */
-let caCertPem = null;
-
-/**
- * 已加载 CA 的路径（null 表示尚未加载）
- *
- * 缓存键：`HttpClient.caFilePath` 变更时据此判定需要重新加载，
- * 避免"改了路径仍用旧证书/旧 Agent"。
- * @type {string|null}
- */
-let caLoadedPath = null;
+/** @type {{file:string, task:Promise<https.Agent>}|null} */
+let caLoad = null;
 
 /**
  * 进程级连接复用 Agent（DNS/连接复用）
@@ -125,53 +113,22 @@ const agents = {
     https: null,
 };
 
-/**
- * 加载自定义 CA 证书内容（缺失或不可读时返回 null，回退系统 CA）
- *
- * @param {string} file 证书文件路径
- * @returns {string|null} PEM 内容，或 null
- */
-function loadCaCert(file) {
-    try {
-        return readFileSync(file, 'utf8');
-    } catch {
-        return null;
-    }
-}
-
-/**
- * 按当前 caFilePath 加载 CA 并重建 HTTPS Agent
- *
- * 路径未变且已加载过时复用现有 Agent（连接可继续复用）；
- * 路径变化则丢弃旧 Agent 并按新路径重新加载——否则改了 caFilePath
- * 仍会沿用首次的证书，且调用方无从察觉。
- *
- * @returns {https.Agent} HTTPS Agent
- */
-function reloadHttpsAgent() {
-    const file = HttpClient.caFilePath;
-    if (caLoadedPath === file && agents.https !== null) {
-        return agents.https;
-    }
-
-    if (agents.https !== null) {
-        agents.https.destroy();
-    }
-    caLoadedPath = file;
-    caCertPem = loadCaCert(file);
-    agents.https = caCertPem === null
-        ? new https.Agent({ keepAlive: true })
-        : new https.Agent({ keepAlive: true, ca: caCertPem });
-    return agents.https;
-}
-
-/**
- * 获取启用自定义 CA 的 HTTPS Agent（懒创建；路径变化时自动重建）
- *
- * @returns {https.Agent} HTTPS Agent
- */
+/** 同一路径共享一次读取，已失效的读取不得重新发布 Agent。 */
 function getHttpsAgent() {
-    return reloadHttpsAgent();
+    const file = HttpClient.caFilePath;
+    if (caLoad?.file === file) {
+        return caLoad.task;
+    }
+    const task = readFile(file, 'utf8').catch(() => null).then((ca) => {
+        if (caLoad?.task !== task || HttpClient.caFilePath !== file) {
+            throw new Error('CA 配置已经变更，请重试请求');
+        }
+        agents.https?.destroy();
+        agents.https = new https.Agent({ keepAlive: true, ...(ca === null ? {} : { ca }) });
+        return agents.https;
+    });
+    caLoad = { file, task };
+    return task;
 }
 
 /**
@@ -289,7 +246,21 @@ function describeError(err) {
  * @param {AbortSignal} signal 总超时信号
  * @returns {Promise<{status: number, headers: Record<string, string>, body: string, location: string|undefined}>} 响应
  */
-function requestOnce(method, target, headers, body, signal) {
+async function requestOnce(method, target, headers, body, signal) {
+    let agent = agents.http;
+    if (target.protocol === 'https:') {
+        // 等待共享读取也计入本请求的总超时，单个请求取消不影响其他等待者。
+        signal.throwIfAborted();
+        const { promise, reject } = Promise.withResolvers();
+        const abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        try {
+            agent = await Promise.race([getHttpsAgent(), /** @type {Promise<never>} */ (promise)]);
+        } finally {
+            signal.removeEventListener('abort', abort);
+        }
+    }
+    signal.throwIfAborted();
     return new Promise((resolve, reject) => {
         // 协议由该跳 URL 自己决定，且在建连前校验：传输层承载不了 http/https 之外的协议，
         // 过去把 gopher:// / file:// 之类静默改写成明文 HTTP 发出，等于开放任意 host:port 探测面。
@@ -306,7 +277,7 @@ function requestOnce(method, target, headers, body, signal) {
             method,
             path: `${target.pathname}${target.search}`,
             headers: { ...headers, Host: target.host },
-            agent: isSSL ? getHttpsAgent() : agents.http,
+            agent,
             timeout: CONNECT_TIMEOUT_MS,
             signal,
         };
@@ -423,8 +394,7 @@ export class HttpClient {
     static set caFilePath(file) {
         HttpClient.#caFilePath = file === null ? null : String(file);
         // 丢弃旧 CA 与 Agent：下次请求按新路径重新加载（Agent 懒重建）
-        caCertPem = null;
-        caLoadedPath = null;
+        caLoad = null;
         if (agents.https !== null) {
             agents.https.destroy();
             agents.https = null;
@@ -800,7 +770,6 @@ export class HttpClient {
             agents.https.destroy();
         }
         agents.https = null;
-        caCertPem = null;
-        caLoadedPath = null;
+        caLoad = null;
     }
 }

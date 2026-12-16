@@ -53,18 +53,18 @@ export declare class Yaml {
      * @default options = {}
      * @param {string} file 文件路径（相对路径基于宿主项目根）
      * @param {Record<string, any>} [options] 解析选项
-     * @returns {any} 解析结果
+     * @returns {Promise<any>} 解析结果
      */
-    static parseFile(file: string, options?: Record<string, any>): any;
+    static parseFile(file: string, options?: Record<string, any>): Promise<any>;
     /**
      * 读取文件并解析全部文档
      *
      * @default options = {}
      * @param {string} file 文件路径（相对路径基于宿主项目根）
      * @param {Record<string, any>} [options] 解析选项
-     * @returns {Array<any>} 文档结果数组
+     * @returns {Promise<Array<any>>} 文档结果数组
      */
-    static parseFileAll(file: string, options?: Record<string, any>): Array<any>;
+    static parseFileAll(file: string, options?: Record<string, any>): Promise<Array<any>>;
     /**
      * 序列化为 YAML 文本
      *

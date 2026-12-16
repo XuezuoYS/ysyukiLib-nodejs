@@ -355,6 +355,7 @@ export class HttpServer {
             });
             server.closeIdleConnections();
         });
+        await Logger.flush();
     }
 
     /**
@@ -434,6 +435,7 @@ export class HttpServer {
             target.instance.#logger.shutdown(signal, durationMs);
         }
 
+        await Logger.flush();
         // 退出进程需所有实例一致同意（默认 false：交回宿主决定）
         if (servers.every((server) => server.#options.exitOnShutdown)) {
             process.exit(isTimeout ? 1 : 0);

@@ -47,6 +47,10 @@ const configSame: typeof Config = ConfigByAlias;
 /* ────────────── 正向断言：公共契约的类型形状 ────────────── */
 
 // Config：格式是两个字面量，取值失败是 false 而不是 string
+const initialized: Promise<boolean> = Config.init();
+const reloaded: Promise<boolean> = Config.reload();
+const flushed: Promise<void> = Logger.flush();
+const yamlFiles: Promise<any[]> = Yaml.parseFileAll('example.yaml');
 const format: 'yaml' | 'json' = Config.configFormat;
 const envValue: string | false = Config.getEnv('ANY_KEY');
 const devMode: boolean = Config.isDev();

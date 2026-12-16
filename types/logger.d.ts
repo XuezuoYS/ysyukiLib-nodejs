@@ -86,15 +86,7 @@ export declare class Logger {
      * 开发配置文件由 `Config.devConfigFile` 给出：默认是宿主根下 `dev.config.yaml`（yaml 格式）
      * 或 `dev.config.json`（json 格式），见 `Config.choiceFormat()`。
      *
-     * 结果按**开发配置路径**缓存：写日志是热路径，而 `Config.isDev()` 每次都要
-     * `existsSync` 同步 stat（实测 9µs/次，占每条被丢弃日志 100% 的开销，且阻塞事件循环）。
-     * 缓存随 `Config.devConfigFile` 路径变化自动失效；`Config.setRootDir()`、`Config.choiceFormat()`
-     * 与显式改 `Config.devConfigFile` 会主动调用 `Logger.resetDevCache()`，因此切换宿主根 /
-     * 切换配置格式 / 换开发配置路径后立即重新评估。
-     *
-     * 取舍：进程运行期在**同一路径**上增删该 dev 文件不再即时生效，
-     * 需重启进程、重新 `setRootDir()` / `choiceFormat()`，或显式调用 `Logger.resetDevCache()`
-     * （生产环境该文件恒不存在，无影响）。
+     * 配置加载后自动更新；同路径增删文件需 await Config.reload()。
      *
      * @returns {'info'|'warn'} 默认等级
      */
@@ -102,7 +94,7 @@ export declare class Logger {
     /**
      * 失效默认等级缓存（宿主根 / 配置格式 / 开发配置路径变更后调用）
      *
-     * 下一次读取 `Logger.defaultLevel` 时重新检查开发配置文件是否存在。
+     * 下一次从 Config 的内存快照重新计算等级。
      *
      * @returns {void}
      */
@@ -124,7 +116,19 @@ export declare class Logger {
      * 仅匹配 app-YYYY-MM-DD.log 命名，目录内其他文件不受影响；
      * 目录缺失或不可读时静默返回（公开方法，不应因环境状态抛错）。
      */
-    static cleanup(): void;
+    static cleanup(): Promise<void>;
+    /** 是否写入宿主标准输出；重定向到同步设备时可关闭。 */
+    static stdout: boolean;
+    /** 等待此前的文件写入与清理完成。 */
+    static flush(): Promise<void>;
+    /** 排空文件队列。每批追加自动关闭文件，之后可以再次写入。 */
+    static close(): Promise<void>;
+    /** 文件队列在途字节数、溢出丢弃行数和写入失败行数（进程累计）。 */
+    static get stats(): {
+        pendingBytes: number;
+        droppedLines: number;
+        failedLines: number;
+    };
     /**
      * 根 logger：记录 info 级别日志（跟随 Logger.defaultLevel）
      *
