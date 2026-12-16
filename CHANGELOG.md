@@ -1,5 +1,9 @@
 # 更新日志
 
+## [0.4.0] - 2026-12-16
+
+feat: Config 与 Yaml 文件读取改为异步，新增 Config.init/reload 与 Logger 队列刷盘接口
+
 ## [0.3.0] - 2026-12-14
 
 feat: 新增 TypeScript 类型声明支持：JSDoc 经 `tsc -p tsconfig.types.json` 生成 `types/*.d.ts`，入库并随包发布
